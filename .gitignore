@@ -1,0 +1,32 @@
+# Python
+/data
+.env
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+*.egg
+
+# Virtual envs
+venv/
+ENV/
+env/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Streamlit
+.streamlit/
+
+# Data & model files (large)
+data/database/*
+!data/database/.gitkeep
+
+data/registry/*
+!data/registry/.gitkeep
+
+# Logs
+logs/
+*.log

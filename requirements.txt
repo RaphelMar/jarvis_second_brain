@@ -1,0 +1,16 @@
+# Frontend
+streamlit>=1.31.0
+
+# Core AI & LangChain Ecosystem
+langchain>=0.1.0
+langchain-core>=0.1.0
+langchain-ollama>=0.0.1
+langchain-chroma>=0.1.0
+langchain-experimental>=0.0.50
+
+# Vector Database
+chromadb>=0.4.22
+
+# Utils & Parsers
+python-dotenv>=1.0.0
+PyYAML>=6.0.1
