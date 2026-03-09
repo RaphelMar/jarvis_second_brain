@@ -1,13 +1,14 @@
 """Standard logging configuration for the project.
 
 The logger uses the log level defined in ``settings.LOG_LEVEL`` and emits a
-human‑readable timestamp, log level, module name and message.
+human-readable timestamp, log level, module name and message.
 """
 
 import logging
+
 from src.config.settings import LOG_LEVEL
 
-# Create a module‑level logger
+# Create a module-level logger
 logger = logging.getLogger(__name__)
 
 if not logger.handlers:

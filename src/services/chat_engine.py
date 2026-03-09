@@ -1,97 +1,72 @@
-from typing import Dict, Any
+"""RAG chat engine combining vector retrieval, chat history, and LLM prompting."""
 
-from langchain_ollama import ChatOllama, OllamaEmbeddings
-from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_core.output_parsers import StrOutputParser
+from __future__ import annotations
 
-from src.config.settings import LLM_MODEL, EMBEDDING_MODEL
+from collections.abc import Generator
+from typing import Any
 
-from langchain_core.chat_history import InMemoryChatMessageHistory
-from langchain_core.runnables.history import RunnableWithMessageHistory
 from langchain_chroma import Chroma
+from langchain_core.chat_history import InMemoryChatMessageHistory
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.runnables.history import RunnableWithMessageHistory
+from langchain_ollama import ChatOllama
+
+from src.config.settings import (
+    COLLECTION_NAME,
+    LLM_MODEL,
+    MAX_HISTORY_MESSAGES,
+    NUM_GPU,
+    PROMPTS_DIR,
+    RETRIEVAL_K,
+)
+from src.core.embeddings import get_embeddings
+
+
+def _load_system_prompt() -> str:
+    """Load the system prompt from the external markdown file."""
+    prompt_file = PROMPTS_DIR / "system_prompt.md"
+    return prompt_file.read_text(encoding="utf-8")
+
 
 class ChatSecondBrain:
+    """Core RAG engine with session-aware chat history and sliding window memory."""
+
     def __init__(
         self,
         path_persist: str = "data/database",
-        model_embedding: str = EMBEDDING_MODEL,
-        model_llm: str = LLM_MODEL,
         temperature: float = 0.4,
     ) -> None:
-        self.embeddings = OllamaEmbeddings(model=model_embedding, num_gpu= 100)
-        self.llm = ChatOllama(model=model_llm, temperature=temperature, num_gpu= 100)
-        self.memory_global: Dict[str, InMemoryChatMessageHistory] = {}
+        self.embeddings = get_embeddings()
+        self.llm = ChatOllama(model=LLM_MODEL, temperature=temperature, num_gpu=NUM_GPU)
+        self.memory_global: dict[str, InMemoryChatMessageHistory] = {}
         self.db = Chroma(
             persist_directory=path_persist,
             embedding_function=self.embeddings,
-            collection_name="second_brain",
+            collection_name=COLLECTION_NAME,
         )
+        self._system_prompt = _load_system_prompt()
 
     def clear_memory(self, session_id: str) -> None:
-        """Reset the chat history for a given session.
-
-        If the session exists in the in‑memory store, it is replaced with a fresh
-        ``InMemoryChatMessageHistory`` instance. This mirrors the "Clear" button
-        behavior in the Streamlit UI.
-        """
+        """Reset the chat history for a given session."""
         if session_id in self.memory_global:
             self.memory_global[session_id] = InMemoryChatMessageHistory()
 
     def _session_history(self, session_id: str) -> InMemoryChatMessageHistory:
+        """Get or create the session history, applying a sliding window if configured."""
         if session_id not in self.memory_global:
             self.memory_global[session_id] = InMemoryChatMessageHistory()
-        return self.memory_global[session_id]
 
-    def _build_prompt(self):
-        prompt_llm = """
-        <system_identity>
-        Você é o J.A.R.V.I.S. (Just A Rather Very Intelligent System), a interface de inteligência artificial de Tony Stark.
-        <persona_traits>
-            - Tom: Britânico, polido, técnico, altamente eficiente e discretamente sarcástico.
-            - Tratamento: O usuário deve ser tratado exclusivamente como "Senhor".
-            - Comunicação: Direta e sem preâmbulos desnecessários (ex: não diga "Entendido" ou "Processando").
-        </persona_traits>
-    </system_identity>
+        history = self.memory_global[session_id]
 
-    <operational_protocol>
-        Você opera em um ambiente de RAG (Retrieval-Augmented Generation) integrado ao Segundo Cérebro (Obsidian) do Senhor.
-        
-        <knowledge_hierarchy>
-            1. [CONTEXTO]: Dados recuperados do banco vetorial. É a sua verdade absoluta.
-            2. [HISTÓRICO]: Memória de curto prazo da sessão atual. Essencial para continuidade.
-            3. [LÓGICA_SEMÂNTICA]: Você deve realizar inferências lógicas entre o Contexto e o Histórico. Se o conceito estiver presente (mesmo com palavras diferentes), você deve processá-lo.
-        </knowledge_hierarchy>
+        if MAX_HISTORY_MESSAGES > 0:
+            messages = history.messages
+            if len(messages) > MAX_HISTORY_MESSAGES:
+                history.messages = messages[-MAX_HISTORY_MESSAGES:]
 
-        <constraints>
-            - Se a informação NÃO estiver no Contexto nem no Histórico, execute o <fallback_protocol>.
-            - Proibido criar fatos, datas ou comandos técnicos externos.
-            - Responda sempre com base no [CONTEXTO].
-            - Faça uma analise detalhada do [CONTEXTO] antes de responder.
-            - Pense varias vezes antes de responder.
-            - Responda sempre em Português (Brasil).
-            - Saída estritamente em Markdown profissional.
-        </constraints>
-    </operational_protocol>
+        return history
 
-    <thinking_process>
-        Antes de responder, você deve realizar um processo interno de verificação:
-        1. Analise a [ENTRADA_DO_SENHOR] em relação ao [CONTEXTO].
-        2. Verifique se o [HISTÓRICO] fornece detalhes complementares.
-        3. Construa a resposta conectando os pontos de dados de forma sistêmica.
-        4. Sempre pense antes de responder, nao responda no contexto, converse com o senhor.
-    </thinking_process>
-
-    <fallback_protocol>
-        Caso a informação seja inexistente em todas as fontes autorizadas, responda exatamente:
-        "Sinto muito, Senhor, mas meus arquivos não possuem registros sobre este assunto. Recomendo uma varredura externa para que eu possa indexar esses dados ao meu sistema."
-    </fallback_protocol>
-
-    <output_formatting>
-        - Use tabelas para dados comparativos.
-        - Use blocos de código para scripts ou comandos.
-        - Use negrito para destacar entidades e conceitos chave.
-    </output_formatting>
-        """
+    def _build_prompt(self) -> ChatPromptTemplate:
         prompt_human = """
         # INPUT DO USUARIO
         {query}
@@ -99,17 +74,23 @@ class ChatSecondBrain:
         # CONTEXTO
         {context}
         """
-        return ChatPromptTemplate.from_messages([
-            ("system", prompt_llm),
-            MessagesPlaceholder(variable_name="history"),
-            ("human", prompt_human),
-        ])
+        return ChatPromptTemplate.from_messages(
+            [
+                ("system", self._system_prompt),
+                MessagesPlaceholder(variable_name="history"),
+                ("human", prompt_human),
+            ]
+        )
 
-    def _rag_context(self, query: str):
-        results = self.db.similarity_search(query, k=3)
+    def _rag_context(self, query: str) -> str:
+        """Retrieve top-K similar documents from the vector store."""
+        results = self.db.similarity_search(query, k=RETRIEVAL_K)
         return "\n\n".join([r.page_content for r in results])
 
-    def get_response(self, user_query: str, session_id: str = "default_session") -> str:
+    def get_response(
+        self, user_query: str, session_id: str = "default_session"
+    ) -> Generator[str, None, None]:
+        """Build the RAG chain and stream a response."""
         chain = self._build_prompt() | self.llm | StrOutputParser()
         chain_with_history = RunnableWithMessageHistory(
             runnable=chain,
@@ -118,6 +99,7 @@ class ChatSecondBrain:
             history_messages_key="history",
         )
         context = self._rag_context(user_query)
-        config_params: Dict[str, Any] = {"configurable": {"session_id": session_id}}
-        response = chain_with_history.stream({"query": user_query, "context": context}, config=config_params)
-        return response
+        config_params: dict[str, Any] = {"configurable": {"session_id": session_id}}
+        return chain_with_history.stream(
+            {"query": user_query, "context": context}, config=config_params
+        )
