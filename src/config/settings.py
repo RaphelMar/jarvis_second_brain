@@ -20,7 +20,8 @@ DB_PATH = BASE_DIR / "data" / "database"
 REGISTRY_PATH = BASE_DIR / "data" / "registry" / "registry.json"
 
 # Model configuration
-LLM_MODEL = os.getenv("LLM_MODEL", "llama3.1:8b")
+LLM_MODEL_LOCAL = os.getenv("LLM_MODEL_LOCAL")
+LLM_MODEL_CLOUD = os.getenv("LLM_MODEL_CLOUD")
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "embeddinggemma:300m")
 
 # Logging level (default INFO)

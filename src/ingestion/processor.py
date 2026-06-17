@@ -1,59 +1,52 @@
 import hashlib
-import os
-import re
-import yaml
+from pathlib import Path
+from langchain_core.documents import Document
 from src.core.logger import logger
-from src.config.settings import EMBEDDING_MODEL
-from langchain_experimental.text_splitter import SemanticChunker
-from langchain_ollama import OllamaEmbeddings
 
 class ObsidianProcessor:
-    def __init__(self):
-        # Motor de inteligencia para fatiamento
-        self.embeddings = OllamaEmbeddings(model=EMBEDDING_MODEL, num_gpu= -1)
+    def __init__(self, vault_name: str = "InteligenciaArtificial"):
+        """
+        Inicializa o processador focado em eficiência.
+        Nenhum modelo de embedding é carregado aqui. Zero consumo de VRAM/RAM.
+        """
+        self.vault_name = vault_name
 
-        # O fatiador semantico
-        self.semantic_splitter = SemanticChunker(
-            self.embeddings,
-            breakpoint_threshold_type= "percentile" # Corta nos picos de mudancas de assunto
-        )
-
-    def calculate_hash(self, file_path: str) -> str:
-        """Gera o "CPF" do arquivo baseado no conteudo"""
+    def calculate_hash(self, file_path: Path | str) -> str:
+        """Gera o 'CPF' do arquivo baseado no conteúdo."""
         sha256_hash = hashlib.sha256()
         with open(file_path, "rb") as f:
             for byte_block in iter(lambda: f.read(4096), b""):
                 sha256_hash.update(byte_block)
         return sha256_hash.hexdigest()
 
-    def _extract_yaml(self, raw_text: str):
-        """Extrai o Frontmatter do Obsidian."""
-        match = re.match(r'^---\s*\n(.*?)\n---\s*\n(.*)', raw_text, re.DOTALL)
-        if match:
-            try:
-                return yaml.safe_load(match.group(1)), match.group(2)
-            except Exception as e:
-                logger.warning(f"YAML parsing failed: {e}")
-        return {}, raw_text
+    def process_file(self, file_path: Path | str) -> tuple[list[Document], str]:
+        """
+        Lê a nota markdown e a converte em um único documento.
+        Sem YAML, os metadados são inferidos diretamente do sistema de arquivos.
+        """
+        path_obj = Path(file_path)
+        file_hash = self.calculate_hash(path_obj)
 
-    def process_file(self, file_path: str):
-        """Le e fatiua a nota semanticamente"""
-        file_hash = self.calculate_hash(file_path)
+        try:
+            with open(path_obj, "r", encoding="utf-8") as f:
+                content = f.read().strip()
+        except Exception as e:
+            logger.error(f"Erro ao ler arquivo {path_obj.name}: {e}")
+            return [], file_hash
 
-        with open(file_path, "r", encoding="utf-8") as f:
-            raw_text = f.read()
+        # Edge case: Nota vazia (só o arquivo criado, sem texto)
+        if not content:
+            logger.debug(f"Nota ignorada por estar vazia: {path_obj.name}")
+            return [], file_hash
 
-        yaml_meta, clean_content = self._extract_yaml(raw_text)
+        # Metadados essenciais e limpos
+        metadata = {
+            "source": path_obj.name,
+            "vault": self.vault_name,
+            "hash": file_hash,
+        }
 
-        # O semantic Chunker entende o texto e decide onde quebrar
-        chunks = self.semantic_splitter.create_documents([clean_content])
+        # Tratando a nota inteira como um contexto atômico
+        doc = Document(page_content=content, metadata=metadata)
 
-        # Enriquecimento de Metadados:
-        for i, chunk in enumerate(chunks):
-            chunk.metadata.update({
-                "source": os.path.basename(file_path),
-                "hash": file_hash,
-                "chunk_index": i
-            })
-
-        return chunks, file_hash
+        return [doc], file_hash

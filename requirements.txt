@@ -1,5 +1,5 @@
 # Frontend
-streamlit>=1.31.0
+chainlit>=2.0.0
 
 # Core AI & LangChain Ecosystem
 langchain>=0.1.0

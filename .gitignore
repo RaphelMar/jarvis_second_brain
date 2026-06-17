@@ -17,8 +17,9 @@ env/
 .DS_Store
 Thumbs.db
 
-# Streamlit
-.streamlit/
+# Chainlit
+.chainlit/
+.files/
 
 # Data & model files (large)
 data/database/*

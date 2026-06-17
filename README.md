@@ -1,7 +1,7 @@
 # 🧠 J.A.R.V.I.S. - Second Brain RAG
 
 ![Python Version](https://img.shields.io/badge/python-3.10%2B-blue)
-![Streamlit](https://img.shields.io/badge/Streamlit-1.31%2B-FF4B4B)
+![Chainlit](https://img.shields.io/badge/Chainlit-2.0%2B-0F172A)
 ![LangChain](https://img.shields.io/badge/LangChain-Integration-green)
 ![Ollama](https://img.shields.io/badge/Ollama-Local_LLM-black)
 ![ChromaDB](https://img.shields.io/badge/ChromaDB-Vector_Store-orange)
@@ -78,15 +78,15 @@ LOG_LEVEL="INFO"
 ```
 
 ## 💻 How to Run
-Start the Streamlit application by running:
+Start the Chainlit application by running:
 
 ```Bash
-streamlit run app.py
+chainlit run app.py
 ```
 
-The interface will be available at `http://localhost:8501`.
+The interface will be available at `http://localhost:8000`.
 
-> Note: During the first run, the system will perform semantic synchronization and "chunking" of all your notes. This process may take some time depending on the size of your safe.
+> Note: During the first run, the system will synchronize and index all your notes. This process may take some time depending on the size of your vault.
 
 ## 📂 Directory Structure
 ```Plaintext
@@ -101,7 +101,8 @@ The interface will be available at `http://localhost:8501`.
 ┃ ┣ 📂 ingestion # Ingestion pipeline, Hash checker and Semantic Chunker
 ┃ ┗ 📂 services # RAG engine with LangChain (chat_engine.py)
 ┣ 📜 .env # Environment variables (not versioned)
-┣ 📜 app.py # Streamlit application entry point
+┣ 📜 app.py # Chainlit application entry point
+┣ 📜 chainlit.md # Chainlit welcome screen content
 ┣ 📜 requirements.txt # Python dependencies
 ┗ 📜 README.md # Project documentation
 ```
@@ -109,7 +110,7 @@ The interface will be available at `http://localhost:8501`.
 ## 📝 Technical Decision Log (ADR)
 - **Semantic Chunking:** Preferred over classic _RecursiveCharacterTextSplitter_ to avoid context breakage in the middle of critical paragraphs in knowledge notes.
 - **Hash-based Syncing:** Instead of truncating the database on each startup, the system efficiently scans by comparing SHA-256 hashes.
-- **UI Streaming:** The `st.write_stream` is used to provide near-zero latency feedback (typewriter effect), reducing UX bottlenecks.
+- **UI Streaming:** Chainlit's native `stream_token` provides near-zero latency feedback (typewriter effect), with built-in support for message elements (citations) and action buttons.
 
 ## 🗺️ Upcoming Implementations (RAG Optimization)
 Although the current performance of the Vector Database is solid, the focus now is on optimizing retrieval through:

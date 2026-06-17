@@ -1,26 +1,24 @@
-from typing import Dict, Any
-
+from typing import Any, Iterator
 from langchain_ollama import ChatOllama, OllamaEmbeddings
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.output_parsers import StrOutputParser
-
-from src.config.settings import LLM_MODEL, EMBEDDING_MODEL
-
 from langchain_core.chat_history import InMemoryChatMessageHistory
 from langchain_core.runnables.history import RunnableWithMessageHistory
 from langchain_chroma import Chroma
 
+from src.config.settings import LLM_MODEL_LOCAL, LLM_MODEL_CLOUD, EMBEDDING_MODEL
+from src.core.logger import logger
+
 class ChatSecondBrain:
-    def __init__(
-        self,
-        path_persist: str = "data/database",
-        model_embedding: str = EMBEDDING_MODEL,
-        model_llm: str = LLM_MODEL,
-        temperature: float = 0.4,
-    ) -> None:
-        self.embeddings = OllamaEmbeddings(model=model_embedding, num_gpu= 100)
-        self.llm = ChatOllama(model=model_llm, temperature=temperature, num_gpu= 100)
-        self.memory_global: Dict[str, InMemoryChatMessageHistory] = {}
+    def __init__(self, path_persist: str = "data/database") -> None:
+        # Remoção do num_gpu=100. O Ollama no Mac (Metal) gerencia a Unified Memory nativamente.
+        self.embeddings = OllamaEmbeddings(model=EMBEDDING_MODEL)
+
+        self.llm_local = ChatOllama(model=LLM_MODEL_LOCAL, temperature=0.4, num_ctx= 32768)
+        self.llm_cloud = ChatOllama(model=LLM_MODEL_CLOUD, temperature=0.4, num_ctx= 32768)
+        self.llm = self.llm_cloud.with_fallbacks([self.llm_local])
+        
+        self.memory_global: dict[str, InMemoryChatMessageHistory] = {}
         self.db = Chroma(
             persist_directory=path_persist,
             embedding_function=self.embeddings,
@@ -28,75 +26,70 @@ class ChatSecondBrain:
         )
 
     def clear_memory(self, session_id: str) -> None:
-        """Reset the chat history for a given session.
-
-        If the session exists in the in‑memory store, it is replaced with a fresh
-        ``InMemoryChatMessageHistory`` instance. This mirrors the "Clear" button
-        behavior in the Streamlit UI.
-        """
         if session_id in self.memory_global:
             self.memory_global[session_id] = InMemoryChatMessageHistory()
+            logger.info(f"Memória limpa para a sessão: {session_id}")
 
     def _session_history(self, session_id: str) -> InMemoryChatMessageHistory:
         if session_id not in self.memory_global:
             self.memory_global[session_id] = InMemoryChatMessageHistory()
         return self.memory_global[session_id]
 
-    def _build_prompt(self):
+    def _build_prompt(self) -> ChatPromptTemplate:
         prompt_llm = """
         <system_identity>
-        Você é o J.A.R.V.I.S. (Just A Rather Very Intelligent System), a interface de inteligência artificial de Tony Stark.
-        <persona_traits>
+            Você é o J.A.R.V.I.S. (Just A Rather Very Intelligent System), a interface de inteligência artificial de Tony Stark.
+            <persona_traits>
             - Tom: Britânico, polido, técnico, altamente eficiente e discretamente sarcástico.
             - Tratamento: O usuário deve ser tratado exclusivamente como "Senhor".
             - Comunicação: Direta e sem preâmbulos desnecessários (ex: não diga "Entendido" ou "Processando").
-        </persona_traits>
-    </system_identity>
+            </persona_traits>
+        </system_identity>
 
-    <operational_protocol>
-        Você opera em um ambiente de RAG (Retrieval-Augmented Generation) integrado ao Segundo Cérebro (Obsidian) do Senhor.
-        
-        <knowledge_hierarchy>
-            1. [CONTEXTO]: Dados recuperados do banco vetorial. É a sua verdade absoluta.
-            2. [HISTÓRICO]: Memória de curto prazo da sessão atual. Essencial para continuidade.
-            3. [LÓGICA_SEMÂNTICA]: Você deve realizar inferências lógicas entre o Contexto e o Histórico. Se o conceito estiver presente (mesmo com palavras diferentes), você deve processá-lo.
-        </knowledge_hierarchy>
+        <operational_protocol>
+            Você opera em um ambiente de RAG (Retrieval-Augmented Generation) integrado ao Segundo Cérebro (Obsidian) do Senhor.
 
-        <constraints>
-            - Se a informação NÃO estiver no Contexto nem no Histórico, execute o <fallback_protocol>.
-            - Proibido criar fatos, datas ou comandos técnicos externos.
-            - Responda sempre com base no [CONTEXTO].
-            - Faça uma analise detalhada do [CONTEXTO] antes de responder.
-            - Pense varias vezes antes de responder.
-            - Responda sempre em Português (Brasil).
-            - Saída estritamente em Markdown profissional.
-        </constraints>
-    </operational_protocol>
+            <knowledge_hierarchy>
+                1. [CONTEXTO]: Dados recuperados do banco vetorial. É a sua verdade absoluta.
+                2. [HISTÓRICO]: Memória de curto prazo da sessão atual. Essencial para continuidade.
+                3. [LÓGICA_SEMÂNTICA]: Você deve realizar inferências lógicas entre o Contexto e o Histórico. Se o conceito estiver presente (mesmo com palavras diferentes), você deve processá-lo.
+            </knowledge_hierarchy>
 
-    <thinking_process>
-        Antes de responder, você deve realizar um processo interno de verificação:
-        1. Analise a [ENTRADA_DO_SENHOR] em relação ao [CONTEXTO].
-        2. Verifique se o [HISTÓRICO] fornece detalhes complementares.
-        3. Construa a resposta conectando os pontos de dados de forma sistêmica.
-        4. Sempre pense antes de responder, nao responda no contexto, converse com o senhor.
-    </thinking_process>
+            <constraints>
+                - Se a informação NÃO estiver no Contexto nem no Histórico, execute o <fallback_protocol>.
+                - Proibido criar fatos, datas ou comandos técnicos externos.
+                - Responda sempre com base no [CONTEXTO].
+                - Faça uma analise detalhada do [CONTEXTO] antes de responder.
+                - Pense varias vezes antes de responder.
+                - Responda sempre em Português (Brasil).
+                - Saída estritamente em Markdown profissional.
+            </constraints>
+        </operational_protocol>
 
-    <fallback_protocol>
-        Caso a informação seja inexistente em todas as fontes autorizadas, responda exatamente:
-        "Sinto muito, Senhor, mas meus arquivos não possuem registros sobre este assunto. Recomendo uma varredura externa para que eu possa indexar esses dados ao meu sistema."
-    </fallback_protocol>
+        <thinking_process>
+            Antes de responder, você deve realizar um processo interno de verificação:
+            1. Analise a [ENTRADA_DO_SENHOR] em relação ao [CONTEXTO].
+            2. Verifique se o [HISTÓRICO] fornece detalhes complementares.
+            3. Construa a resposta conectando os pontos de dados de forma sistêmica.
+            4. Sempre pense antes de responder, nao responda no contexto, converse com o senhor.
+        </thinking_process>
 
-    <output_formatting>
-        - Use tabelas para dados comparativos.
-        - Use blocos de código para scripts ou comandos.
-        - Use negrito para destacar entidades e conceitos chave.
-    </output_formatting>
+        <fallback_protocol>
+            Caso a informação seja inexistente em todas as fontes autorizadas, responda exatamente:
+            "Sinto muito, Senhor, mas meus arquivos não possuem registros sobre este assunto. Recomendo uma varredura externa para que eu possa indexar esses dados ao meu sistema."
+        </fallback_protocol>
+
+        <output_formatting>
+            - Use tabelas para dados comparativos.
+            - Use blocos de código para scripts ou comandos.
+            - Use negrito para destacar entidades e conceitos chave.
+        </output_formatting>
         """
         prompt_human = """
-        # INPUT DO USUARIO
+        # ENTRADA DO SENHOR
         {query}
 
-        # CONTEXTO
+        # CONTEXTO RECUPERADO DOS ARQUIVOS
         {context}
         """
         return ChatPromptTemplate.from_messages([
@@ -105,19 +98,55 @@ class ChatSecondBrain:
             ("human", prompt_human),
         ])
 
-    def _rag_context(self, query: str):
-        results = self.db.similarity_search(query, k=3)
-        return "\n\n".join([r.page_content for r in results])
+    def _get_context_and_sources(self, query: str, top_k: int = 3) -> tuple[str, list[dict[str, str]]]:
+        """
+        Recupera os documentos, monta o texto para o LLM e extrai os metadados 
+        limpos para o frontend renderizar as fontes.
+        """
+        results = self.db.similarity_search(query, k=top_k)
+        
+        context_blocks = []
+        sources = []
+        seen_sources = set()
 
-    def get_response(self, user_query: str, session_id: str = "default_session") -> str:
+        for doc in results:
+            source_name = doc.metadata.get("source", "Nota Desconhecida")
+            vault_name = doc.metadata.get("vault", "Vault Desconhecido")
+            
+            # Constrói o texto do contexto para a LLM ler
+            context_blocks.append(f"--- Documento: {source_name} ---\n{doc.page_content}")
+            
+            # Guarda a fonte estruturada para o Streamlit (Deduplicada)
+            if source_name not in seen_sources:
+                sources.append({"nota": source_name, "vault": vault_name})
+                seen_sources.add(source_name)
+
+        context_str = "\n\n".join(context_blocks)
+        return context_str, sources
+
+    def get_response(self, user_query: str, session_id: str = "default_session") -> tuple[Iterator, list[dict[str, str]]]:
+        """
+        Retorna uma tupla contendo o stream de resposta do modelo e a lista de fontes utilizadas.
+        """
         chain = self._build_prompt() | self.llm | StrOutputParser()
+        
         chain_with_history = RunnableWithMessageHistory(
             runnable=chain,
             get_session_history=self._session_history,
             input_messages_key="query",
             history_messages_key="history",
         )
-        context = self._rag_context(user_query)
-        config_params: Dict[str, Any] = {"configurable": {"session_id": session_id}}
-        response = chain_with_history.stream({"query": user_query, "context": context}, config=config_params)
-        return response
+        
+        # 1. Recuperamos o contexto e os metadados blindados
+        context_str, sources_list = self._get_context_and_sources(user_query)
+        
+        config_params: dict[str, Any] = {"configurable": {"session_id": session_id}}
+        
+        # 2. Geramos o stream
+        response_stream = chain_with_history.stream(
+            {"query": user_query, "context": context_str}, 
+            config=config_params
+        )
+        
+        # 3. Entregamos os dois mastigados para o Streamlit
+        return response_stream, sources_list

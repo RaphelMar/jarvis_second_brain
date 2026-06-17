@@ -1,18 +1,3 @@
-'''Pipeline for ingesting Obsidian markdown files into Chroma vector store.
-
-This module defines a single public function `run_ingestion(vault_path: str | Path)`
-that performs two complementary actions:
-
-1. **Add/Update** – Walks the vault directory, processes ```.md``` files with
-   :class:`ObsidianProcessor`, and adds them to the vector database only when the
-   file's content hash differs from the previously stored hash.
-2. **Garbage collection** – Removes entries from the vector store whose source
-   files no longer exist on disk.
-
-The implementation relies on the existing ``ObsidianProcessor`` and
-``VectorDatabase`` classes, and uses the project‑wide ``logger`` for diagnostics.
-'''""
-
 import os
 from pathlib import Path
 
@@ -21,49 +6,67 @@ from src.core.logger import logger
 from src.ingestion.processor import ObsidianProcessor
 from src.database.vector_store import VectorDatabase
 
+# Pastas estritas que compõem o nosso conhecimento filtrado
+ALLOWED_FOLDERS = {"wiki/conceitos", "wiki/entidades", "wiki/fontes"}
 
-def run_ingestion(vault_path: str | Path = VAULT_PATH) -> None:
-    """Ingest markdown files from an Obsidian vault.
-
-    Parameters
-    ----------
-    vault_path: str | Path
-        Path to the root of the Obsidian vault containing ``*.md`` notes.
+def run_ingestion(vault_path: Path | str = VAULT_PATH) -> None:
+    """
+    Varre apenas os diretórios permitidos, processa as notas atômicas
+    e sincroniza com o banco vetorial Chroma.
     """
     vault_path = Path(vault_path)
     if not vault_path.is_dir():
-        logger.error(f"Vault path does not exist or is not a directory: {vault_path}")
+        logger.error(f"Vault path inválido ou não encontrado: {vault_path}")
         return
 
-    # Initialise processor and vector DB wrappers
-    processor = ObsidianProcessor()
+    # Passamos o nome do vault para o processador inferir nos metadados
+    processor = ObsidianProcessor(vault_name=vault_path.name)
     db = VectorDatabase(str(DB_PATH), str(REGISTRY_PATH))
 
+    logger.info("Iniciando pipeline de ingestão...")
+
     # ---------------------------------------------------------------------
-    # Add or update documents
+    # 1. Ingestão e Atualização (Apenas pastas permitidas)
     # ---------------------------------------------------------------------
-    for file_path in vault_path.rglob("*.md"):
-        try:
-            chunks, file_hash = processor.process_file(str(file_path))
-        except Exception as exc:
-            logger.warning(f"Failed to process {file_path}: {exc}")
+    for folder in ALLOWED_FOLDERS:
+        target_dir = vault_path / folder
+        
+        if not target_dir.exists() or not target_dir.is_dir():
+            logger.warning(f"Diretório ignorado (não encontrado): {target_dir}")
             continue
+            
+        logger.info(f"Escaneando diretório: {folder}")
+        
+        # O rglob atua como um gerador, evitando estourar a RAM com listas enormes
+        for file_path in target_dir.rglob("*.md"):
+            try:
+                # Retorna a nota inteira como 1 documento, mais o hash
+                documents, file_hash = processor.process_file(file_path)
+            except Exception as exc:
+                logger.warning(f"Falha ao ler {file_path.name}: {exc}")
+                continue
+            
+            # Se a nota estava vazia (documents == []), pulamos
+            if not documents:
+                continue
 
-        if not db.is_processed(str(file_path), file_hash):
-            db.add_documents(str(file_path), chunks, file_hash)
-            logger.info(f"Indexed/updated file: {file_path}")
-        else:
-            logger.debug(f"File unchanged, skipping: {file_path}")
+            # Verifica o hash no banco (lookup O(1) no JSON registry)
+            if not db.is_processed(str(file_path), file_hash):
+                db.add_documents(str(file_path), documents, file_hash)
+                logger.info(f"Indexado/Atualizado: {file_path.name}")
+            else:
+                logger.debug(f"Inalterado: {file_path.name}")
 
     # ---------------------------------------------------------------------
-    # Garbage collection – remove stale entries
+    # 2. Garbage Collection (Remoção de notas deletadas/movidas)
     # ---------------------------------------------------------------------
+    # Transformamos chaves em lista para iterar com segurança enquanto modificamos o banco
     for registered_path in db.get_all_registered_files():
         if not os.path.exists(registered_path):
             try:
                 db.delete_document(registered_path)
-                logger.info(f"Deleted missing file from DB: {registered_path}")
+                logger.info(f"Removido do DB (arquivo não existe mais): {Path(registered_path).name}")
             except Exception as exc:
-                logger.warning(f"Failed to delete {registered_path}: {exc}")
+                logger.warning(f"Falha ao remover {registered_path}: {exc}")
 
-    logger.info("Ingestion run completed.")
+    logger.info("Pipeline de Ingestão concluído com sucesso.")

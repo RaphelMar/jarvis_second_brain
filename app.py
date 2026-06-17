@@ -1,78 +1,62 @@
 import uuid
-import streamlit as st
+import os
+import warnings
+import chainlit as cl
+
 from src.core.logger import logger
 from src.services.chat_engine import ChatSecondBrain
 from src.ingestion.pipeline import run_ingestion
 
-# ------------------------------------------------------------
-# Resource Initialization & Caching
-# ------------------------------------------------------------
-@st.cache_resource
-def get_backend_engine() -> ChatSecondBrain:
-    """
-    Instantiates and caches the LLM engine.
-    Caching is critical here to prevent re-initializing heavy components 
-    (like vector DB connections or embedding models) on every Streamlit rerun.
-    """
-    return ChatSecondBrain()
+os.environ["TRANSFORMERS_VERBOSITY"] = "error"
+warnings.filterwarnings("ignore", message=".*Accessing __path__.*")
+warnings.filterwarnings("ignore", category=UserWarning)
 
-# ------------------------------------------------------------
-# Session State Management
-# ------------------------------------------------------------
-# Initialize a deterministic UUID for tracking the user session context
-if "session_id" not in st.session_state:
-    st.session_state.session_id = str(uuid.uuid4())
-    logger.info(f"Created new session: {st.session_state.session_id}")
+engine = ChatSecondBrain()
+run_ingestion()
 
-# Initialize the chat memory in the UI state
-if "chat_messages" not in st.session_state:
-    st.session_state.chat_messages = []
 
-# Ensure document ingestion runs only once upon the first startup
-if "ingestion_done" not in st.session_state:
-    with st.spinner("Synchronizing Second Brain..."):
-        run_ingestion()
-    st.session_state.ingestion_done = True
-    logger.info("Ingestion completed on startup.")
+@cl.on_chat_start
+async def on_chat_start():
+    session_id = str(uuid.uuid4())
+    cl.user_session.set("session_id", session_id)
+    logger.info(f"Sessão iniciada: {session_id}")
 
-# Load the cached backend engine
-backend_engine = get_backend_engine()
+    actions = [
+        cl.Action(name="clear_memory", label="🧹 Limpar Memória", payload={"action": "clear"})
+    ]
+    await cl.Message(
+        content="J.A.R.V.I.S. pronto. Como posso ajudá-lo, Senhor?",
+        actions=actions,
+    ).send()
 
-# ------------------------------------------------------------
-# User Interface (UI) Layout
-# ------------------------------------------------------------
-st.title("J.A.R.V.I.S. – Second Brain")
 
-# Memory clearance mechanism: resets both frontend state and backend context
-if st.button("Clear Memory"):
-    st.session_state.chat_messages = []
-    backend_engine.clear_memory(st.session_state.session_id)
-    logger.info("Chat cleared by user.")
-    st.rerun()
+@cl.on_message
+async def on_message(message: cl.Message):
+    session_id = cl.user_session.get("session_id")
 
-# 1. Render historical chat messages using native UI components
-for msg in st.session_state.chat_messages:
-    with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
+    response_stream, sources = engine.get_response(message.content, session_id)
 
-# 2. Capture and process real-time user input
-if user_input := st.chat_input(placeholder="Ask something…"):
-    
-    # Append the user's prompt to the session state
-    st.session_state.chat_messages.append({"role": "user", "content": user_input})
-    
-    # Render the user's message immediately for a responsive UX
-    with st.chat_message("user"):
-        st.markdown(user_input)
+    msg = cl.Message(content="")
+    await msg.send()
 
-    # 3. Handle the LLM response processing and streaming
-    with st.chat_message("assistant"):
-        # Fetch the response generator from the RAG backend
-        response_generator = backend_engine.get_response(user_input, st.session_state.session_id)
-        
-        # st.write_stream consumes the generator, provides a typewriter effect, 
-        # and returns the fully concatenated string once execution finishes.
-        full_response = st.write_stream(response_generator)
-        
-    # Persist the final assistant response in the session state for future reruns
-    st.session_state.chat_messages.append({"role": "assistant", "content": full_response})
+    for chunk in response_stream:
+        await msg.stream_token(chunk)
+
+    if sources:
+        msg.elements = [
+            cl.Text(
+                name=s["nota"],
+                content=f"Vault: {s['vault']}",
+                display="inline",
+            )
+            for s in sources
+        ]
+
+    await msg.update()
+
+
+@cl.action_callback("clear_memory")
+async def on_clear_memory(action: cl.Action):
+    session_id = cl.user_session.get("session_id")
+    engine.clear_memory(session_id)
+    await cl.Message(content="Memória da sessão limpa.").send()
