@@ -21,14 +21,6 @@ async def on_chat_start():
     cl.user_session.set("session_id", session_id)
     logger.info(f"Sessão iniciada: {session_id}")
 
-    actions = [
-        cl.Action(name="clear_memory", label="🧹 Limpar Memória", payload={"action": "clear"})
-    ]
-    await cl.Message(
-        content="J.A.R.V.I.S. pronto. Como posso ajudá-lo, Senhor?",
-        actions=actions,
-    ).send()
-
 
 @cl.on_message
 async def on_message(message: cl.Message):
@@ -43,20 +35,16 @@ async def on_message(message: cl.Message):
         await msg.stream_token(chunk)
 
     if sources:
-        msg.elements = [
+        text_elements = [
             cl.Text(
                 name=s["nota"],
                 content=f"Vault: {s['vault']}",
-                display="inline",
+                display="page",
             )
             for s in sources
         ]
+        msg.elements = text_elements
+        source_names = [el.name for el in text_elements]
+        msg.content += f"\n\n**Fontes:** {', '.join(source_names)}"
 
     await msg.update()
-
-
-@cl.action_callback("clear_memory")
-async def on_clear_memory(action: cl.Action):
-    session_id = cl.user_session.get("session_id")
-    engine.clear_memory(session_id)
-    await cl.Message(content="Memória da sessão limpa.").send()

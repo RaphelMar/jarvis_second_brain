@@ -5,6 +5,8 @@ from langchain_core.output_parsers import StrOutputParser
 from langchain_core.chat_history import InMemoryChatMessageHistory
 from langchain_core.runnables.history import RunnableWithMessageHistory
 from langchain_chroma import Chroma
+from langchain_core.messages import trim_messages
+from langchain_core.runnables import RunnablePassthrough
 
 from src.config.settings import LLM_MODEL_LOCAL, LLM_MODEL_CLOUD, EMBEDDING_MODEL
 from src.core.logger import logger
@@ -14,8 +16,8 @@ class ChatSecondBrain:
         # Remoção do num_gpu=100. O Ollama no Mac (Metal) gerencia a Unified Memory nativamente.
         self.embeddings = OllamaEmbeddings(model=EMBEDDING_MODEL)
 
-        self.llm_local = ChatOllama(model=LLM_MODEL_LOCAL, temperature=0.4, num_ctx= 32768)
-        self.llm_cloud = ChatOllama(model=LLM_MODEL_CLOUD, temperature=0.4, num_ctx= 32768)
+        self.llm_local = ChatOllama(model=LLM_MODEL_LOCAL, temperature=0.4, num_ctx= 8192)
+        self.llm_cloud = ChatOllama(model=LLM_MODEL_CLOUD, temperature=0.4, num_ctx= 8192)
         self.llm = self.llm_cloud.with_fallbacks([self.llm_local])
         
         self.memory_global: dict[str, InMemoryChatMessageHistory] = {}
@@ -37,6 +39,7 @@ class ChatSecondBrain:
 
     def _build_prompt(self) -> ChatPromptTemplate:
         prompt_llm = """
+        <|think|>
         <system_identity>
             Você é o J.A.R.V.I.S. (Just A Rather Very Intelligent System), a interface de inteligência artificial de Tony Stark.
             <persona_traits>
@@ -98,7 +101,7 @@ class ChatSecondBrain:
             ("human", prompt_human),
         ])
 
-    def _get_context_and_sources(self, query: str, top_k: int = 3) -> tuple[str, list[dict[str, str]]]:
+    def _get_context_and_sources(self, query: str, top_k: int = 6) -> tuple[str, list[dict[str, str]]]:
         """
         Recupera os documentos, monta o texto para o LLM e extrai os metadados 
         limpos para o frontend renderizar as fontes.
@@ -128,7 +131,20 @@ class ChatSecondBrain:
         """
         Retorna uma tupla contendo o stream de resposta do modelo e a lista de fontes utilizadas.
         """
-        chain = self._build_prompt() | self.llm | StrOutputParser()
+        trimmer = trim_messages(
+            max_tokens=2048,          # Reserva 2k tokens SÓ para o histórico
+            strategy="last",          # Mantém as mensagens mais recentes
+            token_counter=self.llm,   # Conta usando o tokenizer do próprio Ollama
+            include_system=False,     # Não mexemos no prompt de sistema (que já vai no template)
+            allow_partial=False       # Nunca corta uma frase no meio
+        )
+
+        chain = (
+            RunnablePassthrough.assign(history=lambda x: trimmer.invoke(x["history"]))
+            | self._build_prompt() 
+            | self.llm 
+            | StrOutputParser()
+        )
         
         chain_with_history = RunnableWithMessageHistory(
             runnable=chain,

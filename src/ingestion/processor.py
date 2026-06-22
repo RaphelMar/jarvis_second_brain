@@ -1,6 +1,7 @@
 import hashlib
 from pathlib import Path
 from langchain_core.documents import Document
+from langchain_text_splitters import MarkdownHeaderTextSplitter
 from src.core.logger import logger
 
 class ObsidianProcessor:
@@ -10,6 +11,17 @@ class ObsidianProcessor:
         Nenhum modelo de embedding é carregado aqui. Zero consumo de VRAM/RAM.
         """
         self.vault_name = vault_name
+
+        headers_to_split_on = [
+            ("#", "Header_1"),
+            ("##", "Header_2"),
+            ("###", "Header_3"),
+        ]
+
+        self.md_splitter = MarkdownHeaderTextSplitter(
+            headers_to_split_on=headers_to_split_on,
+            strip_headers=False 
+        )
 
     def calculate_hash(self, file_path: Path | str) -> str:
         """Gera o 'CPF' do arquivo baseado no conteúdo."""
@@ -39,14 +51,12 @@ class ObsidianProcessor:
             logger.debug(f"Nota ignorada por estar vazia: {path_obj.name}")
             return [], file_hash
 
+        docs = self.md_splitter.split_text(content)
+
         # Metadados essenciais e limpos
-        metadata = {
-            "source": path_obj.name,
-            "vault": self.vault_name,
-            "hash": file_hash,
-        }
+        for doc in docs:
+            doc.metadata["source"] = path_obj.name
+            doc.metadata["vault"] = self.vault_name
+            doc.metadata["hash"] = file_hash
 
-        # Tratando a nota inteira como um contexto atômico
-        doc = Document(page_content=content, metadata=metadata)
-
-        return [doc], file_hash
+        return docs, file_hash
